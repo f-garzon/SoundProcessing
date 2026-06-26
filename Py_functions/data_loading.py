@@ -1,3 +1,15 @@
+import os
+from datetime import datetime
+
+try:
+    import soundfile as sf
+    SOUNDFILE_AVAILABLE = True
+except ImportError:
+    SOUNDFILE_AVAILABLE = False
+    print("Warning: soundfile not installed. Install with: pip install soundfile")
+
+import numpy as np
+
 # ============================================================================
 # UTILITY FUNCTIONS
 # ============================================================================

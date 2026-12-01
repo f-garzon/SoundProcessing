@@ -41,8 +41,8 @@ except ImportError:
 
 # conda activate /Users/francescogarzon/miniconda3/envs/s3proj
 
-INPUT_PATH = "E:\\S3\\RAW\\SoundTrap\\S21\\S21_R1_9471"
-OUTPUT_PATH = "E:\\S3\\Processed\\SoundTrap\\S21\\S21_R1_9471"
+INPUT_PATH = "E:\\S3\\RAW\\SoundTrap\\S15_R2_9611"
+OUTPUT_PATH = "E:\\S3\\Processed\\S15\\S15_R2_9611"
 
 # Calibration spreadsheet (Excel) containing serial numbers and Low_Gain column
 CAL_FILE = "C:/Users/fg363/OneDrive - University of Exeter/Projects/S3 Project - Documents/Data/SoundTrapCalibration.xlsx"
@@ -181,12 +181,13 @@ def main():
     # Load calibration table
     cal_df = load_calibration(CAL_FILE)
 # Process each WAV file (parallel across files for speed)
-    # OPTIMIZATION: Use more workers (leave 2 cores free for system)
-    NUM_WORKERS = max(1, min(cpu_count() - 2, len(wav_files)))
+    # Use up to 5 workers or the number of files, whichever is smaller
+    NUM_WORKERS = max(1, min(5, len(wav_files)))
     
     total_files = len(wav_files)
     start_all = time.time()
     durations = []
+    eta = timedelta(seconds=0)
 
     if len(wav_files) > 1 and NUM_WORKERS > 1:
         print(f"\nProcessing {len(wav_files)} files with {NUM_WORKERS} workers...")
@@ -207,6 +208,8 @@ def main():
                     avg = sum(durations) / len(durations) / NUM_WORKERS  # divide by workers since they run in parallel
                     remaining = (total_files - completed) * avg
                     eta = timedelta(seconds=int(remaining))
+                else:
+                    eta = timedelta(seconds=0)
                 if i % 10 == 0 or i == total_files:
                     print(f"  Completed {i}/{total_files} ({successes}/{i} successful). ETA: {eta}")
 

@@ -22,7 +22,7 @@ Output files
        Percentiles computed across ALL data (not per window).
        One row per (percentile, TOB band).
 
-    4. loud_events_<STATION>.csv
+    4. loud_events_<STATION>_R<ROUND>_<HYDROPHONE>.csv
        One row per detected loud event (broadband):
        event_id | start_time | end_time | duration_s | peak_spl_dB |
        leq_dB | delta_peak_dB | baseline_spl_dB | impulsivity_dB |
@@ -37,7 +37,7 @@ Output selection
 Usage
 -----
 Edit the CONFIGURATION block below, then run:
-    python summarise_acoustic.py
+    python BroadbandSummaries.py
 
 Dependencies: numpy, pandas, openpyxl
 """
@@ -55,18 +55,25 @@ warnings.filterwarnings("ignore")
 # CONFIGURATION  –  edit these before running
 # ============================================================================
 
-INPUT_PATH  = "E:\\S3\\Processed\\SoundTrap\\S21\\S21_9471_260213"   # folder with .tab files
-OUTPUT_PATH = "C:\\Users\\fg363\\OneDrive - University of Exeter\\Projects\\S3 Project - Documents\\Data\\SoundTrap_Summaries\\S21\\S21_9471_260213"              # where CSVs are saved
+INPUT_PATH  = "F:\\S3\\Processed\\S07\\S07_R1_9479"   # folder with .tab files
+OUTPUT_PATH = "C:\\Users\\fg363\\OneDrive - University of Exeter\\Projects\\S3 Project - Documents\\Data\\SoundTrap_Summaries\\S07\\S07_R1_9479"              # where CSVs are saved
 
-# Deployment metadata file (Excel)
+# Deployment metadata workbook
 METADATA_FILE = (
-   "C:\\Users\\fg363\\OneDrive - University of Exeter\\Projects\\S3 Project - Documents\\Data\\MetaData.xlsx"
+    r"C:\Users\fg363\OneDrive - University of Exeter\Projects\S3 Project - Documents\Data\S3_PAM_Metadata.xlsx"
 )
+METADATA_SHEET = "Deployments"
 
-# Station and hydrophone serial to look up in the metadata file
-# These must match the Station and Hydrophone columns in METADATA_FILE
-STATION    = "S21"    # e.g. "S21"
-HYDROPHONE = "9471"   # serial number as string
+COL_STATION = "Station_ID"
+COL_ROUND = "Round"
+COL_SOUNDTRAP = "SoundTrap"
+COL_DEPLOY = "DateTime_deploy_UTC"
+COL_RETRIEVE = "DateTime_retrieve_UTC"
+
+# Station, round, and hydrophone serial to look up in the metadata file
+STATION = "S07"
+ROUND = 1
+HYDROPHONE = "9479"   # serial number as string
 
 # Buffer applied to deployment/retrieval times (hours)
 DEPLOY_BUFFER_HOURS   = 1   # clip start = DateTime_deploy_UTC   + this
@@ -129,55 +136,72 @@ EVENT_MERGE_GAP_S = 30
 # DEPLOYMENT CLIPPING
 # ============================================================================
 
-def load_deployment_window(metadata_file, station, hydrophone,
+def load_deployment_window(metadata_file, station, round_no, hydrophone,
                            deploy_buffer_h, retrieve_buffer_h):
-    """
-    Read MetaData.xlsx and return (clip_start, clip_end) for the given
-    Station / Hydrophone combination.
-
-    Expected columns: Station, Hydrophone,
-                      DateTime_deploy_UTC, DateTime_retrieve_UTC
-    Datetime format:  YYYY-MM-DD HH:MM:SS
-    """
+    """Read the Deployments sheet and return clip_start/clip_end."""
     try:
-        meta = pd.read_excel(metadata_file, dtype=str)
+        meta = pd.read_excel(metadata_file, sheet_name=METADATA_SHEET)
     except Exception as exc:
-        raise RuntimeError(f"Could not read metadata file: {exc}")
+        raise RuntimeError(
+            f"Could not read sheet '{METADATA_SHEET}' from metadata file: {exc}"
+        )
 
-    # Normalise column names (strip whitespace)
-    meta.columns = meta.columns.str.strip()
+    meta.columns = meta.columns.astype(str).str.strip()
+    required = [COL_STATION, COL_ROUND, COL_SOUNDTRAP, COL_DEPLOY, COL_RETRIEVE]
+    missing = [column for column in required if column not in meta.columns]
+    if missing:
+        raise RuntimeError(
+            f"Sheet '{METADATA_SHEET}' is missing expected column(s): {missing}. "
+            f"Found: {list(meta.columns)}"
+        )
 
-    # Match station and hydrophone (case-insensitive, strip whitespace)
+    meta[COL_STATION] = meta[COL_STATION].astype(str).str.strip().str.upper()
+    meta[COL_ROUND] = pd.to_numeric(meta[COL_ROUND], errors="coerce")
+    meta[COL_SOUNDTRAP] = pd.to_numeric(meta[COL_SOUNDTRAP], errors="coerce")
+    meta[COL_SOUNDTRAP] = meta[COL_SOUNDTRAP].astype("Int64").astype(str)
+    meta[COL_DEPLOY] = pd.to_datetime(meta[COL_DEPLOY], errors="coerce")
+    meta[COL_RETRIEVE] = pd.to_datetime(meta[COL_RETRIEVE], errors="coerce")
+
     mask = (
-        meta["Station"].str.strip().str.upper()    == station.upper() ) & (
-        meta["Hydrophone"].str.strip().str.upper() == str(hydrophone).upper()
+        (meta[COL_STATION] == station.upper())
+        & (meta[COL_ROUND] == int(round_no))
+        & (meta[COL_SOUNDTRAP] == str(hydrophone).strip())
     )
     matches = meta[mask]
 
     if matches.empty:
         raise ValueError(
-            f"No metadata row found for Station='{station}', "
-            f"Hydrophone='{hydrophone}'. Check STATION / HYDROPHONE config."
+            f"No metadata row found for Station='{station}', Round={round_no}, "
+            f"SoundTrap='{hydrophone}' in sheet '{METADATA_SHEET}'."
         )
     if len(matches) > 1:
         warnings.warn(
-            f"Multiple metadata rows found for Station='{station}', "
-            f"Hydrophone='{hydrophone}'. Using the first row."
+            f"Multiple metadata rows found for Station='{station}', Round={round_no}, "
+            f"SoundTrap='{hydrophone}'. Using the first row."
         )
 
     row = matches.iloc[0]
-    deploy   = pd.to_datetime(row["DateTime_deploy_UTC"])
-    retrieve = pd.to_datetime(row["DateTime_retrieve_UTC"])
+    deploy = row[COL_DEPLOY]
+    retrieve = row[COL_RETRIEVE]
 
-    clip_start = deploy   + timedelta(hours=deploy_buffer_h)
-    clip_end   = retrieve - timedelta(hours=retrieve_buffer_h)
+    if pd.isna(deploy):
+        raise ValueError(
+            f"No deployment time in metadata for {station} R{round_no} {hydrophone}."
+        )
+    if pd.isna(retrieve):
+        raise ValueError(
+            f"No retrieval time in metadata for {station} R{round_no} {hydrophone} "
+            f"(Status: {row.get('Status', 'n/a')}) – cannot define a clip window."
+        )
+
+    clip_start = deploy + timedelta(hours=deploy_buffer_h)
+    clip_end = retrieve - timedelta(hours=retrieve_buffer_h)
 
     if clip_start >= clip_end:
         raise ValueError(
             f"Clip window is empty or negative after applying buffers: "
             f"{clip_start} → {clip_end}"
         )
-
     return clip_start, clip_end
 
 
@@ -551,16 +575,16 @@ def main():
     os.makedirs(OUTPUT_PATH, exist_ok=True)
     print(f"\nInput    : {INPUT_PATH}")
     print(f"Output   : {OUTPUT_PATH}")
-    print(f"Metadata : {METADATA_FILE}")
+    print(f"Metadata : {METADATA_FILE} ({METADATA_SHEET})")
 
     # ------------------------------------------------------------------
     # Load deployment window from metadata
     # ------------------------------------------------------------------
     print(f"\nLooking up deployment window for "
-          f"Station={STATION}, Hydrophone={HYDROPHONE} …")
+          f"Station={STATION}, Round={ROUND}, Hydrophone={HYDROPHONE} …")
     try:
         clip_start, clip_end = load_deployment_window(
-            METADATA_FILE, STATION, HYDROPHONE,
+            METADATA_FILE, STATION, ROUND, HYDROPHONE,
             DEPLOY_BUFFER_HOURS, RETRIEVE_BUFFER_HOURS
         )
     except Exception as exc:
@@ -713,7 +737,10 @@ def main():
             freqs_hz       = freqs_hz,
         )
 
-        events_path = os.path.join(OUTPUT_PATH, f"loud_events.csv")
+        events_path = os.path.join(
+            OUTPUT_PATH,
+            f"loud_events_{STATION}_R{ROUND}_{HYDROPHONE}.csv",
+        )
 
         if events_df.empty:
             print("  No loud events detected with current parameters.")
@@ -734,7 +761,7 @@ def main():
             print(f"  ΔL peak    : {events_df['delta_peak_dB'].min():.1f}–"
                 f"{events_df['delta_peak_dB'].max():.1f} dB above baseline")
 
-        print(f"  Saved: loud_events_{STATION}.csv  ({len(events_df)} rows)")
+        print(f"  Saved: loud_events_{STATION}_R{ROUND}_{HYDROPHONE}.csv  ({len(events_df)} rows)")
     else:
         events_df = None
         print("\n[4/4] Skipping loud events detection (CREATE_LOUD_CSV=False)")
@@ -772,7 +799,7 @@ def main():
         print("    percentile | TOB | SPL  (computed across full deployment)")
         print()
     if CREATE_LOUD_CSV:
-        print(f"  loud_events_{STATION}.csv")
+        print(f"  loud_events_{STATION}_R{ROUND}_{HYDROPHONE}.csv")
         print("    event_id | start_time | end_time | duration_s | "
               "peak_spl_dB | leq_dB | delta_peak_dB | baseline_spl_dB | "
               "impulsivity_dB | spectral_centroid_hz")

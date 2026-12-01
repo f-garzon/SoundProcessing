@@ -1,3 +1,6 @@
+import numpy as np
+from scipy import signal
+
 def make_freq_vector_tob(max_freq, min_freq=10.0):
         """
         Create a target frequency vector with third-octave band (TOB) centers.
